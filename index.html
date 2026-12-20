@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Vacuum Leak Radar (Web)</title>
+  <style>
+    :root {
+      --bg1: #0d1320;
+      --bg2: #070a10;
+      --card: rgba(255,255,255,0.06);
+      --border: rgba(255,255,255,0.12);
+      --text: #f3f6fb;
+      --muted: #9aa6b8;
+      --ok: #22d3ee;
+      --warn: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+      color: var(--text);
+      background: radial-gradient(circle at top, var(--bg1), var(--bg2) 70%);
+      display: flex;
+      justify-content: center;
+      padding: 18px;
+      transition: background 0.2s ease;
+    }
+    body.leak {
+      background: radial-gradient(circle at top, #4b0d14, #0d070a 72%);
+    }
+    .app {
+      width: 100%;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .kicker { font-size: 11px; letter-spacing: 1.5px; color: var(--muted); font-weight: 700; }
+    h1 { margin: 2px 0 0; font-size: 22px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border);
+      font-size: 11px; font-weight: 700;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+    .pill.active .dot { background: #22c55e; }
+    .pill.leak .dot { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 16px;
+    }
+    .gauge-wrap {
+      display: flex; flex-direction: column; align-items: center; gap: 10px;
+      padding: 8px 0;
+    }
+    canvas#gauge { width: 180px; height: 180px; }
+    .status { font-size: 14px; font-weight: 600; text-align: center; min-height: 20px; }
+    body.leak .status { color: #fca5a5; }
+
+    .meta {
+      display: flex; justify-content: space-between;
+      font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+      margin-bottom: 8px;
+    }
+    canvas#spec { width: 100%; height: 96px; display: block; border-radius: 12px; background: rgba(0,0,0,0.28); }
+
+    .row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; accent-color: var(--ok); }
+
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 12px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      background: var(--card);
+      cursor: pointer;
+    }
+    button.primary { background: #0891b2; border-color: #22d3ee; color: #fff; }
+    button.stop { background: #dc2626; border-color: #f87171; color: #fff; }
+    .note { font-size: 11px; color: var(--muted); line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div>
+        <div class="kicker">VACUUM LEAK RADAR</div>
+        <h1>Web Kaçak Tarayıcı</h1>
+      </div>
+      <div id="pill" class="pill"><span class="dot"></span><span id="pillText">BEKLEME</span></div>
+    </div>
+
+    <div class="card gauge-wrap">
+      <canvas id="gauge" width="360" height="360"></canvas>
+      <div id="status" class="status">Başlat’a basıp mikrofon izni verin</div>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <span id="bandDb">Bant (12–20 kHz): -- dB</span>
+        <span id="baseDb">Taban: -65.0 dB</span>
+        <span id="peakHz">Pik: -- kHz</span>
+      </div>
+      <canvas id="spec" width="600" height="160"></canvas>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span>Uyarı Eşiği</span>
+        <strong id="threshLabel">+9 dB</strong>
+      </div>
+      <input id="thresh" type="range" min="4" max="22" step="1" value="9" />
+    </div>
+
+    <div class="actions">
+      <button id="calBtn" type="button">Kalibre Et (2 sn)</button>
+      <button id="toggleBtn" class="primary" type="button">Başlat</button>
+    </div>
+
+    <div class="note" id="note">
+      İpucu: Pompa açıkken veya drop-test sırasında önce <b>Kalibre Et</b>’e basın. Safari’de mikrofon için HTTPS gerekir.
+    </div>
+  </div>
+
+  <script>
+    const toggleBtn = document.getElementById('toggleBtn');
+    const calBtn = document.getElementById('calBtn');
+    const threshInput = document.getElementById('thresh');
+    const threshLabel = document.getElementById('threshLabel');
+    const statusEl = document.getElementById('status');
+    const pill = document.getElementById('pill');
+    const pillText = document.getElementById('pillText');
+    const bandDbEl = document.getElementById('bandDb');
+    const baseDbEl = document.getElementById('baseDb');
+    const peakHzEl = document.getElementById('peakHz');
+    const noteEl = document.getElementById('note');
+
+    const gaugeCanvas = document.getElementById('gauge');
+    const gCtx = gaugeCanvas.getContext('2d');
+    const specCanvas = document.getElementById('spec');
+    const sCtx = specCanvas.getContext('2d');
+
+    let audioCtx = null;
+    let analyser = null;
+    let stream = null;
+    let rafId = null;
+    let running = false;
+
+    let baselineDb = -65.0;
+    let calibrating = false;
+    let calSamples = [];
+    let lastAlert = 0;
+
+    threshInput.addEventListener('input', () => {
+      threshLabel.textContent = `+${threshInput.value} dB`;
+    });
+
+    function playBeep() {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2400, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.25, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    }
+
+    function drawGauge(score, peakKhz, isLeak) {
+      const w = gaugeCanvas.width, h = gaugeCanvas.height;
+      const cx = w / 2, cy = h / 2, r = 145;
+      gCtx.clearRect(0, 0, w, h);
+
+      gCtx.lineWidth = 26;
+      gCtx.strokeStyle = 'rgba(255,255,255,0.12)';
+      gCtx.beginPath();
+      gCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      gCtx.stroke();
+
+      const start = -Math.PI / 2;
+      const end = start + Math.PI * 2 * Math.max(0, Math.min(1, score));
+      gCtx.lineCap = 'round';
+      gCtx.strokeStyle = isLeak ? '#ef4444' : '#22d3ee';
+      gCtx.beginPath();
+      gCtx.arc(cx, cy, r, start, end);
+      gCtx.stroke();
+
+      gCtx.fillStyle = '#f3f6fb';
+      gCtx.font = '700 68px -apple-system, sans-serif';
+      gCtx.textAlign = 'center';
+      gCtx.textBaseline = 'middle';
+      gCtx.fillText(`${Math.round(score * 100)}%`, cx, cy - 10);
+
+      gCtx.fillStyle = 'rgba(243,246,251,0.7)';
+      gCtx.font = '600 26px -apple-system, sans-serif';
+      gCtx.fillText(`${peakKhz.toFixed(1)} kHz`, cx, cy + 44);
+    }
+
+    function drawSpectrum(data, nyquist, isLeak) {
+      const w = specCanvas.width, h = specCanvas.height;
+      sCtx.clearRect(0, 0, w, h);
+      const binHz = nyquist / data.length;
+      const startBin = Math.max(1, Math.floor(2000 / binHz));
+      const endBin = Math.min(data.length - 1, Math.floor(22000 / binHz));
+      const span = Math.max(1, endBin - startBin);
+      const bars = 48;
+      const barW = w / bars;
+
+      for (let i = 0; i < bars; i++) {
+        const b0 = startBin + Math.floor((i * span) / bars);
+        const b1 = Math.max(b0 + 1, startBin + Math.floor(((i + 1) * span) / bars));
+        let maxDb = -130;
+        for (let k = b0; k < Math.min(b1, data.length); k++) {
+          if (data[k] > maxDb) maxDb = data[k];
+        }
+        const norm = Math.max(0.06, Math.min(1, (maxDb + 100) / 65));
+        const bh = norm * (h - 14);
+        const inBand = (i / bars) > 0.52;
+        sCtx.fillStyle = isLeak && inBand ? '#ef4444' : (inBand ? '#22d3ee' : 'rgba(148,163,184,0.55)');
+        sCtx.fillRect(i * barW + 2, h - bh, Math.max(2, barW - 4), bh);
+      }
+    }
+
+    async function start() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          },
+          video: false
+        });
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContextClass();
+        const src = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 4096;
+        analyser.smoothingTimeConstant = 0.55;
+        src.connect(analyser);
+
+        running = true;
+        toggleBtn.textContent = 'Durdur';
+        toggleBtn.className = 'stop';
+        pill.className = 'pill active';
+        pillText.textContent = 'AKTİF';
+        if (!calibrating) statusEl.textContent = 'Dinleniyor — Sealant tape ve köşeleri tarayın';
+        loop();
+      } catch (err) {
+        statusEl.textContent = 'Mikrofon erişimi alınamadı (HTTPS gerekli)';
+        noteEl.textContent = 'Hata: ' + (err && err.message ? err.message : err);
+      }
+    }
+
+    function stop() {
+      running = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+      stream = null; audioCtx = null; analyser = null;
+      toggleBtn.textContent = 'Başlat';
+      toggleBtn.className = 'primary';
+      pill.className = 'pill';
+      pillText.textContent = 'BEKLEME';
+      document.body.classList.remove('leak');
+      statusEl.textContent = 'Durduruldu';
+      drawGauge(0, 0, false);
+    }
+
+    function loop() {
+      if (!running || !analyser) return;
+      const data = new Float32Array(analyser.frequencyBinCount);
+      analyser.getFloatFrequencyData(data);
+
+      const nyquist = audioCtx.sampleRate / 2;
+      const binHz = nyquist / data.length;
+      const minBin = Math.max(1, Math.floor(12000 / binHz));
+      const maxBin = Math.min(data.length - 1, Math.floor(Math.min(20000, nyquist * 0.96) / binHz));
+
+      let sum = 0, count = 0, peakDb = -140, peakBin = minBin;
+      for (let i = minBin; i <= maxBin; i++) {
+        const v = Number.isFinite(data[i]) ? data[i] : -120;
+        sum += v;
+        count++;
+        if (v > peakDb) { peakDb = v; peakBin = i; }
+      }
+      const avgDb = count ? sum / count : -100;
+      const peakKhz = (peakBin * binHz) / 1000;
+
+      if (calibrating) calSamples.push(avgDb);
+
+      const threshold = Number(threshInput.value);
+      const delta = avgDb - baselineDb;
+      const score = Math.max(0, Math.min(1, (delta + 4) / (threshold + 8)));
+      const isLeak = !calibrating && delta >= threshold;
+
+      bandDbEl.textContent = `Bant (12–20 kHz): ${avgDb.toFixed(1)} dB`;
+      baseDbEl.textContent = `Taban: ${baselineDb.toFixed(1)} dB`;
+      peakHzEl.textContent = `Pik: ${peakKhz.toFixed(1)} kHz`;
+
+      drawGauge(score, peakKhz, isLeak);
+      drawSpectrum(data, nyquist, isLeak);
+
+      if (isLeak) {
+        document.body.classList.add('leak');
+        pill.className = 'pill leak';
+        pillText.textContent = 'KAÇAK';
+        statusEl.textContent = `KAÇAK TESPİT EDİLDİ (+${delta.toFixed(1)} dB @ ${peakKhz.toFixed(1)} kHz)`;
+        const now = performance.now();
+        if (now - lastAlert > 650) {
+          lastAlert = now;
+          playBeep();
+          if (navigator.vibrate) navigator.vibrate(140);
+        }
+      } else if (!calibrating) {
+        document.body.classList.remove('leak');
+        pill.className = 'pill active';
+        pillText.textContent = 'AKTİF';
+        statusEl.textContent = 'Temiz — Kaçak sinyali eşik altında';
+      }
+
+      rafId = requestAnimationFrame(loop);
+    }
+
+    toggleBtn.addEventListener('click', () => running ? stop() : start());
+    calBtn.addEventListener('click', async () => {
+      if (!running) await start();
+      if (!running) return;
+      calSamples = [];
+      calibrating = true;
+      statusEl.textContent = 'Taban gürültü ölçülüyor (2 sn)...';
+      setTimeout(() => {
+        if (calSamples.length) {
+          baselineDb = calSamples.reduce((a, b) => a + b, 0) / calSamples.length;
+          baseDbEl.textContent = `Taban: ${baselineDb.toFixed(1)} dB`;
+          statusEl.textContent = `Kalibre edildi (${baselineDb.toFixed(1)} dB)`;
+        }
+        calibrating = false;
+      }, 2000);
+    });
+
+    drawGauge(0, 0, false);
+  </script>
+</body>
+</html>
